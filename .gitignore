@@ -2,3 +2,4 @@ venv/
 *.db
 *.log
 __pycache__/
+scan_report.json
