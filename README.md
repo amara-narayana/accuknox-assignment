@@ -19,6 +19,7 @@
 - Re-running the database scripts recreates their tables so stale rows do not accumulate.
 - Parameterized queries are used for every insert to prevent SQL injection.
 - Python 3.14 with a local `.venv` virtual environment is used; dependencies are pinned in `requirements.txt`.
+- Running the scripts regenerates `books.db` and `users.db` locally; these database files are intentionally not tracked in git.
 
 ## Problem Statement 1: API, Data Processing, and CSV Import
 
@@ -34,6 +35,8 @@ Run (from repo root):
 .venv/bin/python assignment_1/score_visualizer.py
 .venv/bin/python assignment_1/csv_to_sqlite.py
 ```
+
+Note: `assignment_1/score_visualizer.py` uses a local mock API endpoint instead of an external public API, and `books.db`/`users.db` are regenerated locally on each run.
 
 ### `api_to_sqlite.py` - captured terminal output
 
@@ -115,36 +118,51 @@ Full answers: [`assignment_2/answers.md`](assignment_2/answers.md)
 
 ### Self-Rating
 
-| Area | Rating | One-line rationale |
-|------|--------|--------------------|
-| LLM | A | Independently build prompt pipelines, RAG flows, and LLM API integrations with guardrails and evaluation. |
-| Deep Learning | B | Can implement and train PyTorch models with guidance on architecture tuning and debugging. |
-| AI | B | Solid grasp of AI system design and applied use cases, still growing on large-scale deployment. |
-| ML | A | Comfortable end-to-end with data prep, feature engineering, model training, and evaluation. |
+| Area | Rating | Practical Evidence | Scope of the Rating |
+|------|--------|--------------------|---------------------|
+| LLM | A | Built RAG pipelines, LLM security testing workflows, and guardrail pipelines (input/output validation, PII redaction, prompt-injection filtering). | Can code production RAG and LLM security pipelines independently; does not include pre-training foundation models from scratch. |
+| ML | A | Implemented PyTorch anomaly detection and scikit-learn pipelines (feature engineering, training, evaluation). | Can build and ship applied ML systems independently; does not imply novel algorithm research. |
+| Deep Learning | B | Implemented supervised architectures and applied training workflows under guidance. | Can code models with supervision on architecture tuning and debugging. |
+| AI | B | Delivered applied AI workflows and system designs with growing large-scale deployment experience. | Comfortable designing applied AI systems; still growing on production-scale operations. |
 
 ### LLM-Based Chatbot Architecture
 
-Components: Client/UI, API Gateway & Rate Limiting, AI Security & Guardrails Layer (prompt injection filtering, PII redaction, output validation), Orchestration Engine, RAG Pipeline (embeddings + retrieval), Conversation Memory/State Store, LLM Inference Layer, Observability/Logging.
+#### Flow A - Offline Document Ingestion Pipeline
 
 ```mermaid
 flowchart LR
-    U[Client/UI] -->|user query| G[API Gateway & Rate Limiting]
-    G --> S[AI Security & Guardrails Layer]
-    S -->|sanitized query| O[Orchestration Engine]
-    O --> M[Conversation Memory/State Store]
-    O --> R[RAG Pipeline: embeddings + retrieval]
-    R --> V[(Vector Database)]
-    R -->|top-k context| O
-    M -->|history| O
-    O --> L[LLM Inference Layer]
-    L -->|raw response| S
-    S -->|validated/redacted response| O
-    O --> G
-    G --> U
-    O --> Obs[Observability/Logging]
-    S --> Obs
-    L --> Obs
+    D[Data Connectors] --> P[Document Parsing & Sanitization]
+    P --> C[Chunking Strategy]
+    C --> E[Embedding Generation]
+    E --> I[Vector + Metadata Indexing]
+    P -->|strip hidden markup/scripts, PII redaction| P
+    C -->|semantic/recursive chunking, overlap, metadata tags| C
+    I --> V[(Vector Database)]
 ```
+
+#### Flow B - Online Query & Generation Pipeline
+
+```mermaid
+flowchart LR
+    U[Client] --> G[API Gateway & Rate Limiting]
+    G --> IG[Input Guardrails]
+    IG --> O[Orchestration Engine]
+    O --> HR[Hybrid Retrieval & Reranking]
+    HR --> V[(Vector Database)]
+    HR --> CA[Context Assembly]
+    CA --> L[LLM Inference]
+    L --> CG[Citation Validation & Output Guardrails]
+    CG --> G
+    G --> U
+    O --> Obs[Observability & Audit Logging]
+    CG --> Obs
+```
+
+#### AI Security Focus: Direct vs. Indirect Prompt Injection
+
+- Direct prompt injection comes from the user prompt.
+- Indirect prompt injection comes from retrieved content such as documents, tickets, or logs.
+- Mitigations: strict system/data delimiter isolation, document-level trust/RBAC filtering before retrieval, output policy validation, and least-privilege tool execution.
 
 ### Vector Databases
 
@@ -154,12 +172,16 @@ Hypothetical problem: **Enterprise Security Policy & Threat Intelligence RAG Ass
 
 Selected database: **Qdrant** (rich payload filtering, HNSW, self-hosted).
 
-| Criterion | Qdrant | Pinecone | Chroma |
-|-----------|--------|----------|--------|
-| Filtering | Rich payload filters combinable with vector search | Good metadata filtering, managed | Basic metadata filtering |
-| Scalability | Horizontal scaling, sharding, replication | Fully managed, elastic scaling | Single-node, limited scale |
-| Self-hosting / Security | Self-hosted or cloud; full data control | Cloud-only (managed) | Self-hosted only; lighter security features |
-| Latency | Low latency with HNSW, local deployment | Low latency, network-bound to cloud | Low latency for small datasets, degrades at scale |
+| Criterion | Qdrant | pgvector | Pinecone |
+|-----------|--------|----------|----------|
+| Metadata filtering | Rich payload filters combinable with vector search; pre-filtering can reduce candidate sets and affect recall/latency trade-offs | SQL-level filtering on the same table; flexible but shares resources with transactional queries | Good metadata filtering in a managed service; filtering happens within managed indexes |
+| Access control & tenant isolation | Payload-based tenant partitioning and RBAC-style filtering before retrieval | Row-level security and tenant columns in Postgres | Namespace-based isolation; managed access controls |
+| Persistence & backup | Snapshots, WAL, and replication for durability | Postgres backups, WAL, and replication; strong operational maturity | Managed backups and replication; less direct control |
+| Hybrid search | Dense vector search plus sparse/BM25-style keyword search for exact CVE IDs, IPs, and error codes | Can combine vector search with full-text search in Postgres | Managed hybrid search features depending on plan |
+| Deployment & operational complexity | Self-hosted container or cluster; separate stateful service to operate | Reuses an existing Postgres stack; lowest added operational surface | Fully managed SaaS; lowest ops but vendor dependency |
+| Cost & scalability trade-offs | Open-source; cost scales with infra and tuning effort | Cost-effective for smaller or existing Postgres stacks; vertical scaling limits | Pay-as-you-go managed scale; higher cost at large sustained volume |
+
+**Limitations & Trade-Offs of Qdrant:** HNSW indexes can use significant memory at scale (quantization tuning often needed); operating a separate stateful cluster adds operational burden; pgvector is often better for smaller teams already running Postgres; Pinecone is often better for zero-ops managed scale. Comparisons are workload-dependent; no option is universally faster or most scalable.
 
 ## Problem Statement 3: Project Showcase
 
@@ -171,3 +193,12 @@ Why it's hard:
 1. Class imbalance and zero-day generalization: attack traffic is rare and novel, so the model must learn robust representations from skewed, incomplete labels.
 2. Minimizing false positives in high-throughput network telemetry: every alert costs analyst time, so precision must hold at line-rate packet volumes.
 3. Balancing model latency with detection accuracy: deeper models improve recall but must still meet strict per-flow inference deadlines in production.
+
+## References
+
+- OWASP Foundation. *OWASP Top 10 for Large Language Model Applications* (LLM01: Prompt Injection). https://owasp.org/www-project-top-10-for-large-language-model-applications/
+- Lewis, P., et al. *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks.* NeurIPS 2020.
+- Malkov, Y. A., and Yashunin, D. A. *Efficient and Robust Approximate Nearest Neighbor Search Using Hierarchical Navigable Small World Graphs.* IEEE TPAMI 2020.
+- Qdrant. Official architecture documentation. https://qdrant.tech/documentation/
+- pgvector. Official documentation. https://github.com/pgvector/pgvector
+- Pinecone. Official architecture documentation. https://docs.pinecone.io/
