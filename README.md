@@ -158,6 +158,10 @@ flowchart LR
     CG --> Obs
 ```
 
+Additional pipeline controls:
+- **Pre-Retrieval Authorization (RBAC/ABAC):** Extract the caller's `user_id`, `role`, and `tenant_id` from a verified JWT at the API Gateway/Orchestrator and inject them as mandatory Qdrant payload filters *before* vector search runs—ensuring unauthorized documents never enter the LLM context window.
+- **Citation Validation:** Tag every retrieved chunk with a unique `chunk_id` in the prompt context, instruct the LLM to cite `[chunk_id]` inline, and run a deterministic post-generation verifier that confirms every cited ID exists in the retrieved candidate set (blocking or flagging fabricated citations before the response reaches the user).
+
 #### AI Security Focus: Direct vs. Indirect Prompt Injection
 
 - Direct prompt injection comes from the user prompt.
