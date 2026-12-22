@@ -1,168 +1,104 @@
-import requests
+"""Fetch books from the OpenLibrary REST API and store them in SQLite.
+
+Assumptions:
+- Network access to https://openlibrary.org is available.
+- The API returns JSON with a "docs" list; each doc may omit fields, handled with defaults.
+- Re-running the script recreates the table (idempotent) so stale data does not accumulate.
+"""
+
+import json
+import os
 import sqlite3
-import logging
-from typing import List, Dict
+import sys
 
-# Configure logging to output to console and file for audit trails
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler("app.log"),
-        logging.StreamHandler()
-    ]
-)
-logger = logging.getLogger(__name__)
+import requests
+
+API_URL = "https://openlibrary.org/search.json?q=cybersecurity&limit=10"
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "books.db")
+TIMEOUT_SECONDS = 15
 
 
-class BookManager:
-    """
-    A robust class to manage book data from an external API and store it in SQLite.
-    Handles connection lifecycle, error recovery, and data integrity.
-    """
-
-    def __init__(self, db_name: str = "books.db"):
-        self.db_name = db_name
-        self.conn = None
-        # Using OpenLibrary API which is stable and public
-        self.api_url = "https://openlibrary.org/search.json?title=python&limit=5"
-
-    def connect_db(self):
-        """Establishes a secure connection and ensures schema exists."""
-        try:
-            # Check if DB exists, create if not
-            self.conn = sqlite3.connect(self.db_name)
-            cursor = self.conn.cursor()
-
-            # Create table with strict constraints
-            cursor.execute('''
-                CREATE TABLE IF NOT EXISTS books (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    title TEXT NOT NULL,
-                    author TEXT NOT NULL DEFAULT 'Unknown',
-                    year INTEGER
-                )
-            ''')
-            self.conn.commit()
-            logger.info(f"Database '{self.db_name}' connected and verified.")
-        except sqlite3.Error as e:
-            logger.error(f"Failed to connect to database: {e}")
-            raise
-
-    def fetch_books(self) -> List[Dict]:
-        """
-        Fetches book data from the API.
-        Returns a list of dictionaries or empty list on failure.
-        """
-        logger.info(f"Fetching data from API: {self.api_url}")
-        try:
-            response = requests.get(self.api_url, timeout=10)
-            response.raise_for_status()  # Raises HTTPError for 4xx/5xx responses
-
-            data = response.json()
-            docs = data.get('docs', [])
-
-            books = []
-            for doc in docs:
-                # 'title' is a string in OpenLibrary's API; 'author_name' is a list
-                title = doc.get('title') or 'Unknown'
-                if isinstance(title, list):
-                    title = title[0] if title else 'Unknown'
-
-                authors = doc.get('author_name', ['Unknown'])
-
-                book_data = {
-                    'title': title,
-                    'author': authors[0] if authors else 'Unknown',
-                    'year': doc.get('first_publish_year')
-                }
-                books.append(book_data)
-
-            logger.info(f"Successfully fetched {len(books)} books.")
-            return books
-
-        except requests.exceptions.Timeout:
-            logger.warning("API request timed out.")
-        except requests.exceptions.HTTPError as e:
-            logger.error(f"HTTP Error during API fetch: {e}")
-        except requests.exceptions.RequestException as e:
-            logger.error(f"Network error during API fetch: {e}")
-        except ValueError as e:
-            logger.error(f"JSON decoding error: {e}")
-
+def fetch_books(url: str = API_URL) -> list[dict]:
+    """Fetch and parse book records from OpenLibrary."""
+    try:
+        response = requests.get(url, timeout=TIMEOUT_SECONDS)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        print(f"[ERROR] Failed to fetch books from API: {exc}", file=sys.stderr)
         return []
 
-    def store_books(self, books: List[Dict]):
-        """
-        Inserts books into SQLite using parameterized queries to prevent SQL injection.
-        Uses transactions for atomicity.
-        """
-        if not self.conn:
-            raise Exception("Database is not connected")
-
-        cursor = self.conn.cursor()
-        inserted_count = 0
-
-        for book in books:
-            try:
-                # Parameterized query: ? placeholders prevent SQL injection
-                cursor.execute(
-                    "INSERT INTO books (title, author, year) VALUES (?, ?, ?)",
-                    (book['title'], book['author'], book['year'])
-                )
-                inserted_count += 1
-            except sqlite3.IntegrityError as e:
-                # Handle duplicates or constraint violations gracefully
-                logger.warning(f"Skipped duplicate or invalid record: {book} - Reason: {e}")
-            except sqlite3.Error as e:
-                logger.error(f"Database error while inserting {book}: {e}")
-
-        self.conn.commit()
-        logger.info(f"Successfully stored {inserted_count} records.")
-
-    def display_books(self):
-        """Retrieves and displays all books in a formatted table."""
-        if not self.conn:
-            raise Exception("Database is not connected")
-
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT id, title, author, year FROM books ORDER BY id ASC")
-        rows = cursor.fetchall()
-
-        if not rows:
-            print("\nNo books found in database.")
-            return
-
-        # Print header
-        print(f"\n{'ID':<5} {'Title':<40} {'Author':<25} {'Year':<6}")
-        print("-" * 80)
-
-        for row in rows:
-            print(f"{row[0]:<5} {str(row[1]):<40} {str(row[2]):<25} {str(row[3]):<6}")
-
-        print("-" * 80)
-
-    def cleanup(self):
-        """Ensures database connection is closed properly."""
-        if self.conn:
-            self.conn.close()
-            logger.info("Database connection closed.")
-
-
-# --- Execution Block ---
-if __name__ == "__main__":
-    manager = BookManager()
     try:
-        manager.connect_db()
-        books = manager.fetch_books()
+        payload = response.json()
+    except ValueError as exc:
+        print(f"[ERROR] Invalid JSON response: {exc}", file=sys.stderr)
+        return []
 
-        if books:
-            manager.store_books(books)
-            manager.display_books()
-        else:
-            logger.warning("No books were retrieved. Database remains unchanged.")
+    docs = payload.get("docs", [])
+    records = []
+    for doc in docs:
+        title = doc.get("title") or "Unknown Title"
+        authors = doc.get("author_name") or []
+        author = ", ".join(authors) if authors else "Unknown Author"
+        year = doc.get("first_publish_year")
+        records.append({"title": title, "author": author, "publication_year": year})
 
-    except Exception as e:
-        logger.critical(f"Fatal error in main execution: {e}")
+    return records
+
+
+def store_books(records: list[dict], db_path: str = DB_PATH) -> None:
+    """Create the books table and insert records using parameterized queries."""
+    conn = sqlite3.connect(db_path)
+    try:
+        cursor = conn.cursor()
+        # Idempotent: recreate the table so IDs restart at 1 on every run.
+        cursor.execute("DROP TABLE IF EXISTS books")
+        cursor.execute(
+            """
+            CREATE TABLE books (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL,
+                publication_year INTEGER
+            )
+            """
+        )
+        cursor.executemany(
+            "INSERT INTO books (title, author, publication_year) VALUES (?, ?, ?)",
+            [(r["title"], r["author"], r["publication_year"]) for r in records],
+        )
+        conn.commit()
     finally:
-        manager.cleanup()
+        conn.close()
+
+
+def query_books(db_path: str = DB_PATH) -> list[tuple]:
+    """Return all stored book rows."""
+    conn = sqlite3.connect(db_path)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, title, author, publication_year FROM books ORDER BY id")
+        return cursor.fetchall()
+    finally:
+        conn.close()
+
+
+def main() -> None:
+    print(f"Fetching books from: {API_URL}")
+    records = fetch_books()
+    if not records:
+        print("No records fetched; aborting.")
+        sys.exit(1)
+
+    store_books(records)
+    print(f"Stored {len(records)} book records in {DB_PATH}")
+
+    print("\nStored book records:")
+    print(f"{'ID':<4}{'Title':<45}{'Author':<35}{'Year':<8}")
+    print("-" * 92)
+    for row in query_books():
+        rid, title, author, year = row
+        print(f"{rid:<4}{title[:43]:<45}{author[:33]:<35}{str(year) if year is not None else 'N/A':<8}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,4 @@
-venv/
-*.db
-*.log
+.venv/
 __pycache__/
-scan_report.json
+*.pyc
+*.pyo
